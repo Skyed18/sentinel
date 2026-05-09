@@ -6,6 +6,11 @@ const BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
 
 const url = (path) => `${BASE}${path}`;
 
+// Default headers — the ngrok-skip-browser-warning header bypasses the free-tier
+// HTML interstitial that would otherwise replace JSON responses with a warning page.
+const baseHeaders = { 'ngrok-skip-browser-warning': 'true' };
+const jsonHeaders = { ...baseHeaders, 'Content-Type': 'application/json' };
+
 async function jsonOrThrow(res) {
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
@@ -21,24 +26,24 @@ async function jsonOrThrow(res) {
 export async function startHeal({ contract_source, contract_address, tvl_estimate = 0 }) {
   const res = await fetch(url('/heal'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: jsonHeaders,
     body: JSON.stringify({ contract_source, contract_address, tvl_estimate: Number(tvl_estimate) || 0 }),
   });
   return jsonOrThrow(res); // { pipeline_id, status }
 }
 
 export async function getPipeline(pipelineId) {
-  return jsonOrThrow(await fetch(url(`/pipeline/${pipelineId}`)));
+  return jsonOrThrow(await fetch(url(`/pipeline/${pipelineId}`), { headers: baseHeaders }));
 }
 
 export async function getKbHealth() {
-  return jsonOrThrow(await fetch(url('/kb/health')));
+  return jsonOrThrow(await fetch(url('/kb/health'), { headers: baseHeaders }));
 }
 
 export async function pausePipeline(pipelineId, approver_1, approver_2) {
   const res = await fetch(url(`/pipeline/${pipelineId}/pause`), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: jsonHeaders,
     body: JSON.stringify({ approver_1, approver_2 }),
   });
   return jsonOrThrow(res);
@@ -47,20 +52,20 @@ export async function pausePipeline(pipelineId, approver_1, approver_2) {
 export async function forceRollback(pipelineId, approver_1, approver_2) {
   const res = await fetch(url(`/pipeline/${pipelineId}/force-rollback`), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: jsonHeaders,
     body: JSON.stringify({ approver_1, approver_2 }),
   });
   return jsonOrThrow(res);
 }
 
 export async function injectAnomaly(pipelineId) {
-  const res = await fetch(url(`/demo/inject-anomaly/${pipelineId}`), { method: 'POST' });
+  const res = await fetch(url(`/demo/inject-anomaly/${pipelineId}`), { method: 'POST', headers: baseHeaders });
   return jsonOrThrow(res);
 }
 
 export async function getTrace(pipelineId) {
   // 503 → tracing not configured; 404 → trace not flushed yet (LangSmith is async).
-  const res = await fetch(url(`/pipeline/${pipelineId}/trace`));
+  const res = await fetch(url(`/pipeline/${pipelineId}/trace`), { headers: baseHeaders });
   if (res.status === 503) return { unavailable: true };
   if (res.status === 404) return { notReady: true };
   return jsonOrThrow(res); // { run_id, langsmith_url, status, total_tokens, spans[] }
@@ -69,7 +74,7 @@ export async function getTrace(pipelineId) {
 export async function manualDeploy(pipelineId, { patch_source, explanation, approver_1, approver_2, addressed_vulns = [] }) {
   const res = await fetch(url(`/pipeline/${pipelineId}/manual-deploy`), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: jsonHeaders,
     body: JSON.stringify({ patch_source, explanation, approver_1, approver_2, addressed_vulns }),
   });
   return jsonOrThrow(res);
