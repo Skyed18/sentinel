@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import Hero from './components/Hero';
 import LaunchBar from './components/LaunchBar';
 import HelixDashboard from './components/HelixDashboard';
@@ -7,8 +7,19 @@ import Architecture3DView from './components/Architecture3DView';
 import { usePipeline } from './hooks/usePipeline';
 
 function App() {
-  const { pipelineState, startHealing, resetPipeline } = usePipeline();
-  
+  const {
+    pipelineState,
+    startHealing,
+    resetPipeline,
+    requestPause,
+    requestRollback,
+    requestApprove,
+    modalOpen,
+    modalAction,
+    setModalOpen,
+    confirmModalAction,
+  } = usePipeline();
+
   // 'home' | 'architecture'
   const [currentView, setCurrentView] = useState('home');
 
@@ -16,8 +27,20 @@ function App() {
     setCurrentView('architecture');
   };
 
-  if (pipelineState.pipelineId) {
-    return <HelixDashboard state={pipelineState} onHome={resetPipeline} />;
+  if (pipelineState.pipelineId || pipelineState.isActive) {
+    return (
+      <HelixDashboard
+        state={pipelineState}
+        onHome={resetPipeline}
+        onRequestPause={requestPause}
+        onRequestRollback={requestRollback}
+        onApproveCandidate={requestApprove}
+        modalOpen={modalOpen}
+        modalAction={modalAction}
+        onCloseModal={() => setModalOpen(false)}
+        onConfirmModal={confirmModalAction}
+      />
+    );
   }
 
   return (

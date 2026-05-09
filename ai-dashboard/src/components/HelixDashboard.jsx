@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import SidePanel from './SidePanel';
+import ApproverModal from './ApproverModal';
 
-const stagesData = [
+const DEFAULT_STAGES = [
   {
     phase: 'PHASE 00 · ADMISSION', name: 'Contract Admission', desc: 'TVL-ranked, Redis queue, backpressure control',
     findings: [{ sev:'INFO', text:'Contract queued', conf:'100%' }],
@@ -60,13 +62,32 @@ const stagesData = [
   }
 ];
 
-const HelixDashboard = ({ state, onHome }) => {
+const HelixDashboard = ({
+  state,
+  onHome,
+  onRequestPause,
+  onRequestRollback,
+  onApproveCandidate,
+  modalOpen,
+  modalAction,
+  onCloseModal,
+  onConfirmModal,
+}) => {
   const mountRef = useRef(null);
-  const [currentStage, setCurrentStage] = useState(state.activeStageIndex);
+  const [currentStage, setCurrentStage] = useState(0);
+
+  // Live, prop-driven stage data. The 3D effect reads from this ref so we
+  // never tear down/rebuild the scene; texture updates flow through refreshCardRef.
+  const stagesData = (state && state.helixStages && state.helixStages.length === 7)
+    ? state.helixStages
+    : DEFAULT_STAGES;
+  const stagesRef = useRef(stagesData);
 
   // Expose advance function to React controls
   const advanceRef = useRef(null);
+  const goToRef = useRef(null);
   const resetRef = useRef(null);
+  const refreshCardRef = useRef(null);
 
   useEffect(() => {
     if (!mountRef.current) return;
@@ -430,33 +451,47 @@ const HelixDashboard = ({ state, onHome }) => {
 
     // Cards
     const cards = [];
+    const uiMaterials = [];
     for (let i = 0; i < 7; i++) {
       const cardGroup = new THREE.Group();
-      
+
       const glassMesh = new THREE.Mesh(sharedGlassGeo, sharedGlassMat);
-      
-      const uiTex = createUITexture(stagesData[i]);
-      const uiMat = new THREE.MeshBasicMaterial({ 
-        map: uiTex, 
-        transparent: true, 
+
+      const uiTex = createUITexture(stagesRef.current[i]);
+      const uiMat = new THREE.MeshBasicMaterial({
+        map: uiTex,
+        transparent: true,
         side: THREE.FrontSide, // UI only visible on the front face
         depthWrite: false
       });
+      uiMaterials.push(uiMat);
       const uiMesh = new THREE.Mesh(sharedGeo, uiMat);
       uiMesh.position.z = 1.6; // Slightly above 3D glass surface
-      
+
       const borderMesh = new THREE.Mesh(sharedGeo, borderMat);
       borderMesh.position.z = 1.55; // Between glass surface and UI
-      
+
       cardGroup.add(glassMesh);
       cardGroup.add(borderMesh);
       cardGroup.add(uiMesh);
-      
+
       // CENTER THE CARD
       cardGroup.position.set(0, -480 + i * 160, 30);
       cardsGroup.add(cardGroup);
       cards.push(cardGroup);
     }
+
+    // Allow React effects to swap a card's UI texture in-place (no scene rebuild).
+    refreshCardRef.current = (idx) => {
+      if (idx < 0 || idx >= 7) return;
+      const stage = stagesRef.current[idx];
+      if (!stage) return;
+      const newTex = createUITexture(stage);
+      const oldTex = uiMaterials[idx].map;
+      uiMaterials[idx].map = newTex;
+      uiMaterials[idx].needsUpdate = true;
+      if (oldTex && oldTex.dispose) oldTex.dispose();
+    };
 
     // Loading Arc
     const arcGeo = new THREE.BufferGeometry();
@@ -529,15 +564,18 @@ const HelixDashboard = ({ state, onHome }) => {
       }, 1000); // Trigger slightly earlier to sync with vertical arrival 
     }, 100);
 
-    const advanceStage = () => {
+    const advanceStage = (targetIndex) => {
       if (isTransitioning) return;
+      const nextIndex = (typeof targetIndex === 'number')
+        ? Math.max(0, Math.min(6, targetIndex))
+        : (activeStageIndex + 1) % 7;
+      if (nextIndex === activeStageIndex) return;
       isTransitioning = true;
-      const nextIndex = (activeStageIndex + 1) % 7;
-      
+
       // Impulsive switch
       mounts[activeStageIndex].material.opacity = 0.05;
       mounts[activeStageIndex].remove(activeMountLight);
-      
+
       activeStageIndex = nextIndex;
       setCurrentStage(activeStageIndex); // update react state
       
@@ -583,6 +621,7 @@ const HelixDashboard = ({ state, onHome }) => {
     };
 
     advanceRef.current = advanceStage;
+    goToRef.current = (idx) => advanceStage(idx);
     resetRef.current = resetStage;
 
     const animate = (time) => {
@@ -680,77 +719,120 @@ const HelixDashboard = ({ state, onHome }) => {
     const handleResize = () => {
       const nw = container.clientWidth;
       const nh = container.clientHeight;
+      if (nw === 0 || nh === 0) return;
       camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
       renderer.setSize(nw, nh);
     };
     window.addEventListener('resize', handleResize);
+    // Track layout changes (sidebar mount, container resize) too.
+    const ro = (typeof ResizeObserver !== 'undefined') ? new ResizeObserver(handleResize) : null;
+    if (ro) ro.observe(container);
 
     return () => {
       window.removeEventListener('resize', handleResize);
-      container.removeChild(renderer.domElement);
+      if (ro) ro.disconnect();
+      try { container.removeChild(renderer.domElement); } catch { /* already detached */ }
       renderer.dispose();
     };
   }, []);
 
+  // Refresh card UI textures whenever the per-stage data updates (live SSE).
+  // We hash each stage's contents so we only redraw cards that actually changed.
+  const lastHashRef = useRef([]);
+  useEffect(() => {
+    stagesRef.current = stagesData;
+    const refresh = refreshCardRef.current;
+    if (!refresh) return;
+    for (let i = 0; i < 7; i++) {
+      const h = JSON.stringify(stagesData[i] || {});
+      if (lastHashRef.current[i] !== h) {
+        lastHashRef.current[i] = h;
+        refresh(i);
+      }
+    }
+  }, [stagesData]);
+
+  // Follow the externally-driven active stage (from real backend events).
+  const target = (state && typeof state.activeStageIndex === 'number') ? state.activeStageIndex : -1;
+  useEffect(() => {
+    if (target < 0 || target > 6) return;
+    if (target === currentStage) return;
+    const tick = () => { goToRef.current && goToRef.current(target); };
+    // Slight delay to let intro animation arm itself on first mount.
+    const t = setTimeout(tick, 50);
+    return () => clearTimeout(t);
+  }, [target, currentStage]);
+
   return (
     <div className="fixed inset-0 z-50 bg-[#060a14] overflow-hidden flex font-body">
-      
-      {/* Three.js Canvas Container (Full Screen) */}
-      <div className="w-full h-full relative" ref={mountRef} />
 
-      {/* HTML Overlays */}
-      
-      {/* Top Left Logo & Home Button */}
-      <div className="absolute top-6 left-8 flex items-center gap-6">
-        <button 
-          onClick={onHome}
-          className="flex items-center gap-2 text-cyber-muted hover:text-white transition-colors group"
-        >
-          <svg className="w-5 h-5 group-hover:-translate-x-1 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
-          </svg>
-          <span className="font-mono text-sm tracking-wider">EXIT</span>
-        </button>
-        <div className="w-px h-6 bg-white/10" />
-        <div className="font-mono text-[15px] text-[#14F195] tracking-[0.15em] font-bold">SENTINEL</div>
+      {/* Helix canvas region (left) — keeps full 3D animation; resizes via observer */}
+      <div className="relative flex-1 min-w-0 h-full">
+        <div className="absolute inset-0" ref={mountRef} />
+
+        {/* Subtle radial glow behind helix */}
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(20,241,149,0.06),transparent_60%)]" />
+
+        {/* Top-left: EXIT + wordmark */}
+        <div className="absolute top-6 left-8 flex items-center gap-6 z-10">
+          <button
+            onClick={onHome}
+            className="flex items-center gap-2 text-cyber-muted hover:text-white transition-colors group"
+          >
+            <svg className="w-5 h-5 group-hover:-translate-x-1 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+            </svg>
+            <span className="font-mono text-sm tracking-wider">EXIT</span>
+          </button>
+          <div className="w-px h-6 bg-white/10" />
+          <div className="font-mono text-[15px] text-[#14F195] tracking-[0.15em] font-bold">SENTINEL</div>
+        </div>
+
+        {/* Top-right of helix area: current stage label */}
+        <div className="absolute top-6 right-6 z-10 flex flex-col items-end gap-1">
+          <div className="font-mono text-[10px] tracking-[0.25em] text-cyber-muted uppercase">
+            {stagesData[Math.max(0, currentStage)]?.phase || ''}
+          </div>
+          <div className="font-mono text-[13px] text-white">
+            {stagesData[Math.max(0, currentStage)]?.name || ''}
+          </div>
+        </div>
+
+        {/* Progress dots (bottom-center of helix area) */}
+        <div className="absolute bottom-8 left-1/2 -translate-x-1/2 flex items-center gap-3 z-10">
+          {stagesData.map((_, i) => {
+            const isDone = i < currentStage;
+            const isActive = i === currentStage;
+            return (
+              <div
+                key={i}
+                className={`w-[8px] h-[8px] rounded-full border transition-all duration-300 ${
+                  isDone ? 'bg-[#14F195] border-[#14F195]' :
+                  isActive ? 'bg-[#14F195] border-[#14F195] scale-[1.4] shadow-[0_0_8px_#14F195]' :
+                  'bg-[rgba(255,255,255,0.12)] border-[rgba(255,255,255,0.08)]'
+                }`}
+              />
+            );
+          })}
+        </div>
       </div>
 
-      {/* Progress Dots (Bottom Center) */}
-      <div className="absolute bottom-8 left-1/2 -translate-x-1/2 flex items-center gap-3">
-        {stagesData.map((_, i) => {
-          const isDone = i < currentStage;
-          const isActive = i === currentStage;
-          
-          return (
-            <div 
-              key={i} 
-              className={`w-[8px] h-[8px] rounded-full border transition-all duration-300 ${
-                isDone ? 'bg-[#14F195] border-[#14F195]' : 
-                isActive ? 'bg-[#14F195] border-[#14F195] scale-[1.4] shadow-[0_0_8px_#14F195]' : 
-                'bg-[rgba(255,255,255,0.12)] border-[rgba(255,255,255,0.08)]'
-              }`}
-            />
-          );
-        })}
-      </div>
+      {/* Right side panel — live data cards */}
+      <SidePanel
+        state={state}
+        onPause={onRequestPause}
+        onRollback={onRequestRollback}
+        onApproveCandidate={onApproveCandidate}
+      />
 
-      {/* Controls (Bottom Right) */}
-      <div className="absolute bottom-8 right-8 flex gap-3">
-        <button 
-          onClick={() => resetRef.current && resetRef.current()}
-          style={{ background: 'rgba(20,241,149,0.08)', border: '1px solid rgba(20,241,149,0.28)', color: '#14F195', borderRadius: '7px', padding: '6px 14px', fontSize: '11px', fontFamily: 'monospace', cursor: 'pointer' }}
-        >
-          ⟳ Reset
-        </button>
-        <button 
-          onClick={() => advanceRef.current && advanceRef.current()}
-          style={{ background: 'rgba(20,241,149,0.08)', border: '1px solid rgba(20,241,149,0.28)', color: '#14F195', borderRadius: '7px', padding: '6px 14px', fontSize: '11px', fontFamily: 'monospace', cursor: 'pointer' }}
-        >
-          ▶ Next Stage
-        </button>
-      </div>
-
+      {/* 2-approver modal for pause / force-rollback / manual deploy */}
+      <ApproverModal
+        isOpen={!!modalOpen}
+        action={modalAction}
+        onClose={onCloseModal}
+        onConfirm={onConfirmModal}
+      />
     </div>
   );
 };

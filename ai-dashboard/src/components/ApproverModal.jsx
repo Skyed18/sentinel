@@ -2,7 +2,13 @@ import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ShieldAlert, X } from 'lucide-react';
 
-const ApproverModal = ({ isOpen, onClose, onConfirm }) => {
+const TITLES = {
+  pause:         '2-Approver: Pause Pipeline',
+  rollback:      '2-Approver: Force Rollback',
+  manual_deploy: '2-Approver: Approve & Deploy Patch',
+};
+
+const ApproverModal = ({ isOpen, onClose, onConfirm, action }) => {
   const [app1, setApp1] = useState('');
   const [app2, setApp2] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -18,8 +24,12 @@ const ApproverModal = ({ isOpen, onClose, onConfirm }) => {
       setError('Must confirm authorization');
       return;
     }
+    if (app1.trim() === app2.trim()) {
+      setError('Approvers must be different people');
+      return;
+    }
     setError('');
-    onConfirm();
+    onConfirm({ approver_1: app1.trim(), approver_2: app2.trim() });
     // Reset
     setApp1(''); setApp2(''); setConfirmed(false);
   };
@@ -38,7 +48,7 @@ const ApproverModal = ({ isOpen, onClose, onConfirm }) => {
           <div className="flex items-center justify-between p-4 border-b border-cyber-border bg-black/40">
             <div className="flex items-center gap-2 text-cyber-amber">
               <ShieldAlert size={20} />
-              <h3 className="font-bold">2-Approver Authorization</h3>
+              <h3 className="font-bold">{TITLES[action] || '2-Approver Authorization'}</h3>
             </div>
             <button onClick={onClose} className="text-cyber-muted hover:text-white"><X size={20} /></button>
           </div>
